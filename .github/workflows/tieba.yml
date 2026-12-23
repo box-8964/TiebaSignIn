@@ -1,12 +1,16 @@
 name: Daily Tieba Sign-In
 
 on:
+  push:
+    branches: [master]
+    paths: ['.github/workflows/tieba.yml']
   workflow_dispatch:
   schedule:
     - cron: '30 22 * * *'  # UTC 22:30 = 北京时间次日 06:30
 
 jobs:
   signin:
+    if: github.event_name != 'push'
     runs-on: ubuntu-latest
 
     steps:
@@ -28,10 +32,47 @@ jobs:
         run: python run.py
 
   workflow-keepalive:
-    if: github.event_name == 'schedule'
+    if: >-
+      github.event_name == 'schedule' ||
+      (github.event_name == 'push' && github.repository == 'box-8964/TiebaSignIn' &&
+       github.actor == github.repository_owner && github.run_attempt == '1' &&
+       github.event.before == 'cd693da2e3172c6aa8cb3a3be6c03ad666312a02')
     runs-on: ubuntu-latest
     permissions:
       actions: write
     steps:
-      - uses: liskin/gh-workflow-keepalive@v1
+      - if: github.event_name == 'schedule'
+        uses: liskin/gh-workflow-keepalive@v1
+      - name: Refresh the existing schedule once before changing its cron
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          workflow="repos/$GITHUB_REPOSITORY/actions/workflows/tieba.yml"
+          if count=$(gh api "repos/$GITHUB_REPOSITORY/actions/policies" --jq '.total_count' 2>/dev/null); then
+            echo "Repository policy count: $count"
+          else
+            echo "Repository policy list unavailable with workflow permissions."
+          fi
+          state() { gh api "$workflow" --jq '.state'; }
+          enable() {
+            for delay in 0 2 5 10; do
+              sleep "$delay"
+              if gh api -X PUT "$workflow/enable" && [[ "$(state)" == active ]]; then
+                echo 'Workflow enabled and verified active'
+                return 0
+              fi
+            done
+            return 1
+          }
+          # Check write access before disabling. Retry on exit if interrupted.
+          [[ "$(state)" == active ]]
+          gh api -X PUT "$workflow/enable"
+          trap enable EXIT
+          gh api -X PUT "$workflow/disable"
+          echo "State after disable: $(state)"
+          enable
+          trap - EXIT
 
