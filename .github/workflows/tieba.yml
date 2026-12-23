@@ -1,21 +1,22 @@
 name: Daily Tieba Sign-In
 
 on:
-  push:
-    branches: [master]
-    paths: ['.github/workflows/tieba.yml']
   workflow_dispatch:
   schedule:
-    - cron: '30 22 * * *'  # UTC 22:30 = 北京时间次日 06:30
+    - cron: '0 17 * * *'  # UTC 17:00 = 北京时间次日 01:00
+
+permissions:
+  contents: read
 
 jobs:
   signin:
-    if: github.event_name != 'push'
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout code
         uses: actions/checkout@v6
+        with:
+          persist-credentials: false
 
       - name: Set up Python
         uses: actions/setup-python@v6
@@ -23,7 +24,7 @@ jobs:
           python-version: '3.11'
 
       - name: Install dependencies
-        run: pip install requests
+        run: python -m pip install requests
 
       - name: Run sign-in
         env:
@@ -32,47 +33,12 @@ jobs:
         run: python run.py
 
   workflow-keepalive:
-    if: >-
-      github.event_name == 'schedule' ||
-      (github.event_name == 'push' && github.repository == 'box-8964/TiebaSignIn' &&
-       github.actor == github.repository_owner && github.run_attempt == '1' &&
-       github.event.before == 'cd693da2e3172c6aa8cb3a3be6c03ad666312a02')
+    if: github.event_name == 'schedule' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: ubuntu-latest
     permissions:
       actions: write
     steps:
-      - if: github.event_name == 'schedule'
-        uses: liskin/gh-workflow-keepalive@v1
-      - name: Refresh the existing schedule once before changing its cron
-        if: github.event_name == 'push'
+      - name: Keep the default branch workflow enabled
         env:
           GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          workflow="repos/$GITHUB_REPOSITORY/actions/workflows/tieba.yml"
-          if count=$(gh api "repos/$GITHUB_REPOSITORY/actions/policies" --jq '.total_count' 2>/dev/null); then
-            echo "Repository policy count: $count"
-          else
-            echo "Repository policy list unavailable with workflow permissions."
-          fi
-          state() { gh api "$workflow" --jq '.state'; }
-          enable() {
-            for delay in 0 2 5 10; do
-              sleep "$delay"
-              if gh api -X PUT "$workflow/enable" && [[ "$(state)" == active ]]; then
-                echo 'Workflow enabled and verified active'
-                return 0
-              fi
-            done
-            return 1
-          }
-          # Check write access before disabling. Retry on exit if interrupted.
-          [[ "$(state)" == active ]]
-          gh api -X PUT "$workflow/enable"
-          trap enable EXIT
-          gh api -X PUT "$workflow/disable"
-          echo "State after disable: $(state)"
-          enable
-          trap - EXIT
-
+        run: gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/tieba.yml/enable"

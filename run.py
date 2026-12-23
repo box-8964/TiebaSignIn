@@ -11,7 +11,7 @@ import random
 import time
 from datetime import datetime, timezone, timedelta
 
-from tieba_client import TiebaClient
+from tieba_client import FavoritesError, TiebaClient
 import wechat_notify
 
 BJ_TZ = timezone(timedelta(hours=8))
@@ -106,9 +106,7 @@ def main() -> None:
     logger.info("正在获取关注的贴吧列表...")
     forums = client.get_favorites()
     if not forums:
-        logger.warning("未获取到关注的贴吧，签到结束")
-        wechat_notify.send_markdown("# 贴吧签到结果\n> 未获取到关注的贴吧，签到结束")
-        return
+        raise FavoritesError("未获取到关注的贴吧")
 
     total = len(forums)
     stats = {"success": 0, "exist": 0, "shield": 0, "error": 0}
@@ -154,9 +152,16 @@ def main() -> None:
     wechat_notify.send_markdown(build_wechat_content(total, stats))
 
 
-if __name__ == "__main__":
+def cli() -> None:
     try:
         main()
+    except FavoritesError as exc:
+        message = f"获取关注列表失败，本次未签到。{exc}"
+        logger.error(message)
+        wechat_notify.send_markdown(
+            f"# 贴吧签到失败\n> {datetime.now(BJ_TZ):%Y-%m-%d %H:%M:%S}\n> {message}"
+        )
+        raise SystemExit(1) from exc
     except SystemExit:
         wechat_notify.send_markdown(
             f"# 贴吧签到结果\n> {datetime.now(BJ_TZ)} 签到异常中断，请查看 Actions 运行日志"
@@ -168,3 +173,7 @@ if __name__ == "__main__":
             f"# 贴吧签到结果\n> {datetime.now(BJ_TZ)} 签到异常：{e}"
         )
         raise
+
+
+if __name__ == "__main__":
+    cli()

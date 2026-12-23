@@ -55,22 +55,24 @@ WECHAT_WEBHOOK_KEY | 企业微信群机器人 Webhook 地址里 key= 后面那�
 
 ![](./assets/开启actions.gif)
 
-## 6.第一次运行actions
+## 6. 首次运行及检查
 
-+ 自己提交一次`push`。
-
-将`run.txt`中的`flag`由`0`改为`1`
-
-```patch
-- flag: 0
-+ flag: 1
-```
+进入 `Actions → Daily Tieba Sign-In → Run workflow`，选择默认分支后运行。
+如需验证新提交，请创建一次新的运行。旧任务的 `Re-run` 仍使用原提交。
+修改 `run.txt` 不会触发签到。
 
 ![](./assets/运行结果.gif)
 
-## 成功了
+## 每日签到
 
-每天早上6:30将会自动进行签到。如果配置了 WECHAT_WEBHOOK_KEY，签到结果会推送到对应的企业微信群。tieba.yml 中的 workflow-keepalive job 会自动保持该定时工作流处于启用状态。
+计划时间为每天北京时间 **01:00**，对应前一天 UTC 17:00。
+在 Actions 页面用 `event:schedule` 筛选自动运行。GitHub 在高负载时可能延迟或跳过定时任务。
+定时运行及默认分支上的手动运行都会执行 `workflow-keepalive`。如果工作流已停用，需要先在 Actions 页面重新启用。
+
+获取关注列表时，每页最多请求 3 次，两次重试分别等待 60 秒及 180 秒。
+列表为空、响应异常或分页中断且重试无效时，本次任务会在签到前以退出码 1 结束。
+若已配置 `WECHAT_WEBHOOK_KEY`，将推送一次失败通知。
+正常运行后请查看签到汇总，个别贴吧被屏蔽或限制签到仍会单独统计。
 
 ## 2026-9-11
 

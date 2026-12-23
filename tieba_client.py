@@ -13,6 +13,7 @@ SIGN_KEY = "tiebaclient!!!"
 TBS_URL = "https://tieba.baidu.com/dc/common/tbs"
 LIKE_URL = "https://c.tieba.baidu.com/c/f/forum/like"
 SIGN_URL = "https://c.tieba.baidu.com/c/c/forum/sign"
+FAVORITES_RETRY_DELAYS = (60, 180)
 
 HEADERS = {
     "User-Agent": (
@@ -29,6 +30,39 @@ BASE_SIGN_DATA = {
     "model": "MI+5",
     "net_type": "1",
 }
+
+
+class FavoritesError(RuntimeError):
+    """未能取得完整的关注列表。"""
+
+
+def _parse_favorites_page(result: Optional[dict]) -> tuple[list[dict], bool]:
+    if not isinstance(result, dict):
+        raise FavoritesError("没有收到有效响应")
+    if str(result.get("error_code", "0")) != "0":
+        raise FavoritesError("贴吧接口返回错误，请检查登录状态")
+    groups = result.get("forum_list")
+    if not isinstance(groups, dict):
+        raise FavoritesError("响应缺少有效的 forum_list")
+
+    page = []
+    for key in ("non-gconforum", "gconforum"):
+        items = groups.get(key) or []
+        if isinstance(items, dict):
+            items = [items]
+        if not isinstance(items, list):
+            raise FavoritesError("关注列表格式错误")
+        for item in items:
+            if not isinstance(item, dict) or not item.get("id") or not item.get("name"):
+                raise FavoritesError("贴吧信息缺少 ID 或名称")
+            page.append(item)
+
+    if not page:
+        raise FavoritesError("关注列表为空")
+    has_more = result.get("has_more", "0")
+    if has_more not in ("0", "1", 0, 1):
+        raise FavoritesError("分页标记无效")
+    return page, has_more in ("1", 1)
 
 
 # ---------- client ----------
@@ -82,10 +116,10 @@ class TiebaClient:
                 return resp.json()
             except Exception as e:
                 if i == retry - 1:
-                    logger.error(f"请求失败(已重试 {retry} 次): {e}")
+                    logger.error("请求失败，已尝试 %d 次，错误类型为 %s", retry, type(e).__name__)
                     return None
                 wait = 1.5 * (2**i) + random.uniform(0, 1)
-                logger.warning(f"请求异常，{wait:.1f}s 后重试 ({i+1}/{retry}): {e}")
+                logger.warning("请求异常 %s，%.1f 秒后重试 (%d/%d)", type(e).__name__, wait, i + 1, retry)
                 time.sleep(wait)
         return None
 
@@ -100,7 +134,9 @@ class TiebaClient:
 
     # -- 获取关注的贴吧列表 --
     def get_favorites(self) -> list[dict]:
+        """逐页重试，仅在所有页面均有效时返回完整的关注列表。"""
         forums: list[dict] = []
+        seen: set[str] = set()
         page_no = 1
 
         while True:
@@ -115,25 +151,33 @@ class TiebaClient:
                 "page_size": "200",
                 "model": "MI+5",
                 "net_type": "1",
-                "timestamp": str(int(time.time())),
                 "vcode_tag": "11",
             }
-            data["sign"] = self.signature(data)
+            # 网络异常及业务响应异常共用重试次数，每次重新生成时间戳及签名。
+            for attempt in range(len(FAVORITES_RETRY_DELAYS) + 1):
+                payload = {**data, "timestamp": str(int(time.time()))}
+                payload["sign"] = self.signature(payload)
+                result = self._request(LIKE_URL, "post", payload, retry=1)
+                try:
+                    page, has_more = _parse_favorites_page(result)
+                    if all(str(item["id"]) in seen for item in page):
+                        raise FavoritesError("分页重复，没有取得新的贴吧")
+                    break
+                except FavoritesError as exc:
+                    if attempt == len(FAVORITES_RETRY_DELAYS):
+                        raise FavoritesError(
+                            f"第 {page_no} 页获取失败，已尝试 {attempt + 1} 次，原因是{exc}"
+                        ) from exc
+                    delay = FAVORITES_RETRY_DELAYS[attempt]
+                    logger.warning("第 %d 页获取失败，%s，%d 秒后重试", page_no, exc, delay)
+                    time.sleep(delay)
 
-            result = self._request(LIKE_URL, "post", data)
-            if result is None:
-                logger.warning("获取贴吧列表失败，停止翻页")
-                break
-
-            if "forum_list" in result:
-                for forum_type in ("non-gconforum", "gconforum"):
-                    items = result["forum_list"].get(forum_type, [])
-                    if isinstance(items, list):
-                        forums.extend(items)
-                    elif isinstance(items, dict):
-                        forums.append(items)
-
-            if result.get("has_more") != "1":
+            for item in page:
+                fid = str(item["id"])
+                if fid not in seen:
+                    seen.add(fid)
+                    forums.append(item)
+            if not has_more:
                 break
 
             page_no += 1
